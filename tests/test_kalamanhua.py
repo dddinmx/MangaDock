@@ -6,7 +6,8 @@ from mangadock.services import providers, tasks
 from mangadock.services.providers import kalamanhua
 
 
-URL = 'https://www.kalamanhua.com/comic/120428.html'
+URL = 'https://www.kalamhw.com/comic/120428.html'
+LEGACY_URL = 'https://www.kalamanhua.com/comic/120428.html'
 
 COMIC_HTML = """
 <title>蛟龙的伴侣漫画免费在线免费下拉观看_连载中,第2话_卡拉漫画</title>
@@ -73,8 +74,9 @@ def _response(text, status=200):
 class KalamanhuaTests(unittest.TestCase):
     def test_entry_url_and_adult_flag(self):
         self.assertTrue(providers.is_supported_url(URL))
+        self.assertTrue(providers.is_supported_url(LEGACY_URL))
         self.assertTrue(providers.is_supported_url('https://kalamanhua.com/comic/120428.html'))
-        self.assertFalse(providers.is_supported_url('https://www.kalamanhua.com/chapter/120428-1-1.html'))
+        self.assertFalse(providers.is_supported_url('https://www.kalamhw.com/chapter/120428-1-1.html'))
         self.assertEqual(providers.detect_provider_name(URL), 'kalamanhua')
         self.assertTrue(providers.is_adult_url(URL))
         self.assertEqual(
@@ -101,11 +103,11 @@ class KalamanhuaTests(unittest.TestCase):
         self.assertEqual(len(source['chapters']), 3)
         self.assertEqual(
             source['chapters'][0]['chapter_url'],
-            'https://www.kalamanhua.com/chapter/120428-1-1.html',
+            'https://www.kalamhw.com/chapter/120428-1-1.html',
         )
         self.assertEqual(
             source['chapters'][-1]['chapter_url'],
-            'https://www.kalamanhua.com/chapter/120428-1-3.html',
+            'https://www.kalamhw.com/chapter/120428-1-3.html',
         )
         self.assertEqual(source['chapters'][0]['sid'], 1)
         self.assertEqual(source['chapters'][-1]['nid'], 3)
@@ -121,8 +123,23 @@ class KalamanhuaTests(unittest.TestCase):
         self.assertEqual(get.call_args.kwargs['headers']['Cookie'], 'omo_token=tok_live')
         gate.raise_for_status.assert_not_called()
 
+    def test_omo_gate_new_token_format(self):
+        # 新门页写法：var b=document.getElementById("vb"),k="<hex>"（2026-12-24 实测）
+        gate_html = ('<title>安全验证</title><script>var b=document.getElementById("vb"),'
+                     'k="676fbeb0511e3021";b.addEventListener("click",function(){});</script>')
+        self.assertEqual(kalamanhua._extract_omo_token(gate_html), '676fbeb0511e3021')
+        self.assertTrue(kalamanhua._is_omo_gate(gate_html))
+        gate = _response(gate_html, status=403)
+        body = _response('<div class="stui-content"><h1>ok</h1></div>')
+        with patch.object(kalamanhua, 'safe_http_get', side_effect=[gate, body]) as get:
+            html, token = kalamanhua._fetch_html(URL)
+        self.assertEqual(token, '676fbeb0511e3021')
+        self.assertIn('stui-content', html)
+        self.assertEqual(get.call_args.kwargs['headers']['Cookie'],
+                         'omo_token=676fbeb0511e3021')
+
     def test_chapter_images_use_play_min_and_cf_verify(self):
-        chapter_url = 'https://www.kalamanhua.com/chapter/120428-1-1.html'
+        chapter_url = 'https://www.kalamhw.com/chapter/120428-1-1.html'
         play_url = (
             'https://image.kalaimg.top/play/min/'
             'aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899'

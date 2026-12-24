@@ -13,7 +13,8 @@ def dns(ip):
 class SafeAddressTests(unittest.TestCase):
     def test_mxs_numbered_image_hosts_are_allowed(self):
         for host in ('jjmhw6.top', 'www.jjmhw10.top', 'jjmhw11.top',
-                     'cdn.jjmhw123.top', 'WWW.JJMHW12.TOP.'):
+                     'cdn.jjmhw123.top', 'WWW.JJMHW12.TOP.',
+                     'www.jjmhw13.one', 'jjmhw14.one'):
             with self.subTest(host=host), \
                     patch.object(http.socket, 'getaddrinfo', return_value=[dns('1.1.1.1')]), \
                     patch.object(http, '_urllib3_create_connection', return_value=Mock()) as connect:
@@ -24,7 +25,8 @@ class SafeAddressTests(unittest.TestCase):
 
     def test_mxs_image_host_does_not_allow_lookalikes_or_private_addresses(self):
         for host in ('jjmhw10.top.evil.example', 'eviljjmhw10.top', 'jjmhw.top',
-                     'jjmhw12x.top', 'jjmhw12.com', 'jjmhw١٢.top', 'www..jjmhw12.top'):
+                     'jjmhw12x.top', 'jjmhw12.com', 'jjmhw١٢.top', 'www..jjmhw12.top',
+                     'jjmhw13.one.evil.example', 'eviljjmhw13.one', 'jjmhw.one'):
             with self.subTest(host=host):
                 self.assertFalse(http.is_allowed_upstream_host(host))
         with patch.object(http.socket, 'getaddrinfo', return_value=[dns('127.0.0.1')]), \
@@ -54,6 +56,16 @@ class SafeAddressTests(unittest.TestCase):
                         http.safe_http_get(start, stream=True)
                     self.assertEqual(get.call_count, 1)
                 redirect.close.assert_called_once()
+
+    def test_safe_adapter_mounted_once_per_session(self):
+        # 重挂 adapter 会销毁连接池；包子 gatekeeper ticket 绑定出口 IP，
+        # 新连接换出口即 binding_mismatch，故同一 session 只挂一次。
+        import requests as requests_lib
+        session = requests_lib.Session()
+        http._ensure_safe_adapter(session)
+        first = session.get_adapter('https://www.baozimh.com/')
+        http._ensure_safe_adapter(session)
+        self.assertIs(session.get_adapter('https://www.baozimh.com/'), first)
 
     def test_ipv4_is_preferred_even_when_dns_returns_ipv6_first(self):
         with patch.object(http.socket, 'getaddrinfo', return_value=[dns('2606:4700::1111'), dns('1.1.1.1')]), \

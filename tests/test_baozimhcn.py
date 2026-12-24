@@ -20,7 +20,7 @@ class BaozimhCnTests(unittest.TestCase):
         <a href="/user/page_direct?comic_id=santi-huanchuangweilai&amp;section_slot=0&amp;chapter_slot=335">最新章</a>
         <a href="/user/page_direct?comic_id=other&amp;section_slot=0&amp;chapter_slot=9">其他漫画</a>
         """
-        with patch.object(baozimhcn, '_fetch_page', return_value=html):
+        with patch.object(baozimhcn, '_fetch_page', return_value=(html, URL)):
             source = baozimhcn.load_baozimhcn_source(URL)
         self.assertEqual(source['title'], '三體')
         self.assertEqual(len(source['chapters']), 2)
@@ -65,11 +65,20 @@ class BaozimhCnTests(unittest.TestCase):
              patch.object(baozimhcn, 'safe_http_post', return_value=verified) as post, \
              patch.object(baozimhcn, 'validate_safe_upstream_url'), \
              patch.object(baozimhcn, '_solve_challenge', return_value='42'):
-            self.assertEqual(baozimhcn._fetch_page(legacy_url, MagicMock()), '<title>漫画</title>')
+            self.assertEqual(baozimhcn._fetch_page(legacy_url, MagicMock()),
+                             ('<title>漫画</title>', current_url))
         self.assertEqual(get.call_args_list[1].args[0], 'https://www.baozimh.com' + challenge_path)
         self.assertEqual(get.call_args_list[2].args[0], current_url)
         self.assertEqual(post.call_args.args[0], 'https://www.baozimh.com/__gatekeeper_challenge/verify')
         self.assertEqual(post.call_args.kwargs['headers']['Origin'], 'https://www.baozimh.com')
+
+    def test_bzmgcn_entry_url_supported(self):
+        # 国内新域名 cn.bzmgcn.com（2026-12-24 实测跳转落地）
+        self.assertTrue(providers.is_supported_url(
+            'https://cn.bzmgcn.com/comic/santi-huanchuangweilai'))
+        self.assertEqual(
+            providers.detect_provider_name('https://cn.bzmgcn.com/comic/x'),
+            'baozimhcn')
 
 
 if __name__ == '__main__':

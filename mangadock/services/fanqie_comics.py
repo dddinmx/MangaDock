@@ -1,14 +1,18 @@
 # -*- coding: utf-8 -*-
-"""Fanqie comic provider backed exclusively by the private resource API."""
+"""Fanqie comic provider backed by the direct upstream client.
+
+Previously this delegated everything to a private relay API (remote job ->
+archive download). Since 2026-12-24 it talks to the Fanqie upstream
+directly via :mod:`mangadock.services.fanqie_api` (real device registration
++ Argus/Ladon signing, ported from MangaDock-extensions) and downloads /
+decrypts / packs chapters locally like the other providers.
+"""
 from __future__ import annotations
 
-import json
 import os
 import re
 import shutil
-import time
-import zipfile
-from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -22,17 +26,9 @@ from mangadock.services.library import (
     save_comic_mapping,
 )
 from mangadock.services.tasks import finalize_task_status, get_task, is_task_cancel_requested, update_task
-from mangadock.settings import (
-    COMIC_ROOT,
-    COVER_ROOT,
-    FANQIE_API_MAX_ARTIFACT_BYTES,
-    FANQIE_API_MAX_POLL_SECONDS,
-    FANQIE_API_POLL_INTERVAL,
-    MAX_ARCHIVE_ENTRY_BYTES,
-    china_tz,
-)
+from mangadock.settings import COMIC_ROOT, COVER_ROOT
 from mangadock.utils.cover_image import normalize_cover_bytes
-from mangadock.utils.media import sanitize_filename
+from mangadock.utils.media import ensure_directory, sanitize_filename
 
 
 FANQIE_COMIC_TASK_PREFIX = "fanqie-comic://"
@@ -61,7 +57,7 @@ def is_fanqie_comic_target(value: str) -> bool:
 
 
 def api_target_for(target: str) -> str:
-    """剥掉内部任务前缀，得到可提交给中转 API 的目标。
+    """剥掉内部任务前缀，得到可交给直连客户端解析的目标。
 
     统一入口会把用户粘贴的原始链接/ID 直接交给判定函数，其中可能已带
     ``fanqie-comic://`` 前缀（例如重放历史任务 URL），必须先剥离再解析。
@@ -106,6 +102,7 @@ def load_fanqie_comic_source(target: str, client=None) -> dict:
         "title": sanitize_filename(str(metadata.get("title") or book_id)),
         "author": str(metadata.get("author") or "未知作者"),
         "description": str(metadata.get("description") or ""),
+        "cover_url": str(metadata.get("cover_url") or ""),
         "declared_comic": bool(metadata.get("declared_comic")),
         "chapters": normalized_chapters,
         "source_url": comic_task_url(book_id),
@@ -131,128 +128,106 @@ def _save_cover(comic_name: str, book_id: str, content: bytes | None = None) -> 
         pass
 
 
-def _persist_comic_metadata(task_id: str, folder: str, source: dict, cover: bytes | None = None) -> None:
+def _persist_comic_metadata(task_id: str, folder: str, source: dict) -> None:
     save_comic_mapping(folder, source["source_url"])
     if source.get("description"):
         save_comic_description(folder, source["description"])
     try:
-        _save_cover(folder, source["book_id"], content=cover)
+        _save_cover(folder, source["book_id"])
         update_task(task_id, log="封面已保存")
     except Exception as exc:
         update_task(task_id, log=f"封面下载失败，正文已正常入库：{exc}")
 
 
-def _safe_archive_name(name: str) -> bool:
-    path = Path(name)
-    return bool(name) and not path.is_absolute() and ".." not in path.parts and "\\" not in name
+def _image_extension(content: bytes, content_type: str) -> str:
+    if content.startswith(b"\x89PNG"):
+        return ".png"
+    if content.startswith(b"GIF8"):
+        return ".gif"
+    if content.startswith(b"RIFF") and content[8:12] == b"WEBP":
+        return ".webp"
+    if "png" in content_type:
+        return ".png"
+    if "webp" in content_type:
+        return ".webp"
+    if "gif" in content_type:
+        return ".gif"
+    return ".jpg"
 
 
-def _import_comic_archive(
-    archive_path: Path,
-    source: dict,
-    comic_dir: Path,
-    output_format: str,
-    expected_ids: set[str],
-    task_id: str,
-) -> tuple[int, bytes | None]:
-    staging = comic_dir.parent / f".{comic_dir.name}.{task_id}.import"
-    shutil.rmtree(staging, ignore_errors=True)
-    staging.mkdir(parents=True, exist_ok=True)
-    total_uncompressed = 0
+def download_fanqie_chapter(source, chapter, folder, comic_format, task_id, client=None):
+    """下载单个番茄章节：取图片列表 → 并发下载并解密 → 打包 CBZ/PDF。"""
+    from mangadock.services.download import (
+        finalize_downloaded_chapter,
+        incomplete_chapter_reason,
+        note_chapter_finalize,
+    )
+
+    client = client or get_client()
+    save_dir = os.path.join(COMIC_ROOT, folder, chapter["filename_base"])
+    ensure_directory(save_dir)
     try:
-        with zipfile.ZipFile(archive_path) as archive:
-            infos = archive.infolist()
-            for info in infos:
-                if not _safe_archive_name(info.filename):
-                    raise ValueError("番茄漫画压缩包包含不安全路径")
-                if info.file_size > MAX_ARCHIVE_ENTRY_BYTES:
-                    raise ValueError("番茄漫画章节文件超过大小限制")
-                total_uncompressed += info.file_size
-                if total_uncompressed > FANQIE_API_MAX_ARTIFACT_BYTES:
-                    raise ValueError("番茄漫画压缩包解压后超过大小限制")
-                if (info.external_attr >> 16) & 0o170000 == 0o120000:
-                    raise ValueError("番茄漫画压缩包不能包含符号链接")
+        if is_task_cancel_requested(task_id):
+            return False, "任务已取消"
+        encrypt_key, image_urls = client.fetch_chapter_pages(
+            source["book_id"], chapter["item_id"]
+        )
+        if not image_urls:
+            return False, f"章节 {chapter['title']} 未找到图片"
 
-            try:
-                manifest_info = archive.getinfo("manifest.json")
-            except KeyError as exc:
-                raise ValueError("番茄漫画压缩包缺少清单") from exc
-            if manifest_info.file_size > 2 * 1024 * 1024:
-                raise ValueError("番茄漫画清单过大")
-            manifest = json.loads(archive.read(manifest_info).decode("utf-8"))
-            metadata = manifest.get("metadata") or {}
-            if str(metadata.get("book_id") or "") != source["book_id"]:
-                raise ValueError("番茄漫画压缩包作品 ID 不匹配")
-            if str(manifest.get("format") or "") != output_format:
-                raise ValueError("番茄漫画压缩包格式不匹配")
+        def fetch_one(index_url):
+            index, url = index_url
+            content, content_type = client.download_page_image(url, encrypt_key)
+            filename = f"{index:03d}{_image_extension(content, content_type)}"
+            with open(os.path.join(save_dir, filename), "wb") as handle:
+                handle.write(content)
+            return index
 
-            manifest_chapters = manifest.get("chapters") or []
-            returned_ids = {str(item.get("id") or "") for item in manifest_chapters if isinstance(item, dict)}
-            if expected_ids and returned_ids != expected_ids:
-                raise ValueError("番茄漫画压缩包章节集合不匹配")
-            if not manifest_chapters:
-                raise ValueError("番茄漫画压缩包没有章节")
-
-            staged_files = []
-            for item in manifest_chapters:
-                if not isinstance(item, dict):
-                    raise ValueError("番茄漫画章节清单格式无效")
-                member_name = str(item.get("file") or "")
-                expected_suffix = f".{output_format}"
-                if not member_name.startswith("chapters/") or not member_name.endswith(expected_suffix):
-                    raise ValueError("番茄漫画章节文件名无效")
-                member_path = Path(member_name)
-                if len(member_path.parts) != 2 or not _safe_archive_name(member_name):
-                    raise ValueError("番茄漫画章节路径无效")
-                expected_base = sanitize_filename(str(item.get("filename_base") or ""))
-                if member_path.stem != expected_base:
-                    raise ValueError("番茄漫画章节文件与清单不匹配")
+        success_count = 0
+        failed_count = 0
+        with ThreadPoolExecutor(max_workers=5) as executor:
+            futures = {
+                executor.submit(fetch_one, (index, url)): index
+                for index, url in enumerate(image_urls, 1)
+            }
+            for future in as_completed(futures):
+                if is_task_cancel_requested(task_id):
+                    executor.shutdown(wait=False, cancel_futures=True)
+                    return False, "任务已取消"
                 try:
-                    info = archive.getinfo(member_name)
-                except KeyError as exc:
-                    raise ValueError("番茄漫画章节文件缺失") from exc
-                destination = staging / member_path.name
-                with archive.open(info) as source_file, destination.open("wb") as output_file:
-                    copied = 0
-                    while True:
-                        chunk = source_file.read(1024 * 1024)
-                        if not chunk:
-                            break
-                        copied += len(chunk)
-                        if copied > MAX_ARCHIVE_ENTRY_BYTES:
-                            raise ValueError("番茄漫画章节文件超过大小限制")
-                        output_file.write(chunk)
-                if copied != info.file_size or copied <= 0:
-                    raise ValueError("番茄漫画章节文件不完整")
-                staged_files.append(destination)
+                    future.result()
+                    success_count += 1
+                except Exception:
+                    failed_count += 1
 
-            cover = None
-            cover_name = str(manifest.get("cover") or "")
-            if cover_name:
-                if not re.fullmatch(r"cover\.(?:jpe?g|png|webp|gif)", cover_name, re.I):
-                    raise ValueError("番茄漫画封面文件名无效")
-                cover_info = archive.getinfo(cover_name)
-                if cover_info.file_size > 8 * 1024 * 1024:
-                    raise ValueError("番茄漫画封面过大")
-                cover = archive.read(cover_info)
-
-        comic_dir.mkdir(parents=True, exist_ok=True)
-        for staged_file in staged_files:
-            os.replace(staged_file, comic_dir / staged_file.name)
-        return len(staged_files), cover
+        incomplete_reason = incomplete_chapter_reason(success_count, len(image_urls))
+        if incomplete_reason:
+            return False, f"章节 {chapter['title']} 下载失败：{incomplete_reason}"
+        if is_task_cancel_requested(task_id):
+            return False, "任务已取消"
+        success, message = finalize_downloaded_chapter(save_dir, comic_format)
+        if not success:
+            return False, message
+        # 容忍缺页落盘的章节写 .incomplete 标记，更新时补回（与其它源一致）
+        note_chapter_finalize(folder, chapter["filename_base"], failed_count)
+        if failed_count:
+            update_task(task_id, log=f"章节 {chapter['title']} 有 {failed_count} 张图片下载失败")
+        return True, f"章节 {chapter['title']} 处理完成（{success_count}/{len(image_urls)} 张）"
+    except FanqieApiError as exc:
+        return False, f"章节 {chapter['title']} 下载失败：{exc}"
+    except Exception as exc:
+        return False, f"章节 {chapter['title']} 处理异常：{exc}"
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        shutil.rmtree(save_dir, ignore_errors=True)
 
 
 def execute_fanqie_comic_task(task_id: str) -> bool:
     task = get_task(task_id)
     if not task:
         return False
-    api_job_id = None
-    archive_path = None
     comic_lock = None
     try:
-        update_task(task_id, status="running", progress_percent=1, log="正在通过番茄资源 API 读取漫画信息")
+        update_task(task_id, status="running", progress_percent=1, log="正在直连番茄上游读取漫画信息")
         client = get_client()
         source = load_fanqie_comic_source(task.url, client=client)
         folder = task.comic_name if task.is_update and task.comic_name else source["title"]
@@ -293,8 +268,9 @@ def execute_fanqie_comic_task(task_id: str) -> bool:
             progress_percent=0,
             log=f"远端共 {len(source['chapters'])} 章，待下载 {len(pending)} 章",
         )
+        comic_dir.mkdir(parents=True, exist_ok=True)
+        _persist_comic_metadata(task_id, folder, source)
         if not pending:
-            _persist_comic_metadata(task_id, folder, source)
             if is_task_cancel_requested(task_id):
                 update_task(task_id, log="任务已取消")
                 return False
@@ -303,85 +279,49 @@ def execute_fanqie_comic_task(task_id: str) -> bool:
             update_task(task_id, progress_percent=100)
             return True
 
-        output_format = "pdf" if int(task.comic_format or 2) == 1 else "cbz"
-        api_job = client.create_job(
-            source["book_id"],
-            "comic",
-            output_format,
-            chapter_ids=[chapter["id"] for chapter in pending],
-        )
-        api_job_id = str(api_job.get("id") or "")
-        if not api_job_id:
-            raise FanqieApiError("番茄 API 未返回任务 ID", "INVALID_RESPONSE")
-        # 2026-09-20 code review P2：轮询总超时，避免远端作业卡死时永久占用 worker
-        poll_deadline = time.monotonic() + FANQIE_API_MAX_POLL_SECONDS
-
-        while api_job.get("status") in {"queued", "running"}:
-            current = get_task(task_id)
-            if current and current.status == "cancelled":
-                try:
-                    client.cancel_job(api_job_id)
-                except FanqieApiError:
-                    pass
-                update_task(task_id, log="任务已取消")
-                return False
-            if time.monotonic() > poll_deadline:
-                try:
-                    client.cancel_job(api_job_id)
-                except FanqieApiError:
-                    pass
-                if is_task_cancel_requested(task_id):
-                    update_task(task_id, log="任务已取消")
-                    return False
-                finalize_task_status(
-                    task_id,
-                    "error",
-                    f"番茄 API 任务超过 {FANQIE_API_MAX_POLL_SECONDS // 60} 分钟未完成，已中止",
-                )
-                return False
-            update_task(
-                task_id,
-                progress_percent=max(1, min(94, int(api_job.get("progress") or 0))),
-                completed_chapters=int(api_job.get("completed_items") or 0),
-                total_chapters=int(api_job.get("total_items") or len(pending)),
-                log=str(api_job.get("message") or "番茄 API 正在处理漫画"),
-            )
-            time.sleep(FANQIE_API_POLL_INTERVAL)
-            api_job = client.get_job(api_job_id)
-
-        if api_job.get("status") == "cancelled":
+        comic_format = 1 if int(task.comic_format or 2) == 1 else 2
+        completed = 0
+        failed_chapters = []
+        for chapter in pending:
             if is_task_cancel_requested(task_id):
                 update_task(task_id, log="任务已取消")
                 return False
-            finalize_task_status(task_id, "error", "番茄 API 任务已取消")
-            return False
-        if api_job.get("status") != "completed":
-            raise FanqieApiError(
-                str(api_job.get("message") or "番茄 API 漫画任务失败"),
-                "REMOTE_JOB_FAILED",
+            update_task(task_id, log=f"开始处理章节: {chapter['title']}")
+            success, message = download_fanqie_chapter(
+                source, chapter, folder, comic_format, task_id, client=client
+            )
+            update_task(task_id, log=message)
+            if not success:
+                if message == "任务已取消":
+                    update_task(task_id, log="任务已取消")
+                    return False
+                # 单章失败不再放大为整任务失败，最后汇总（与其它源一致）
+                failed_chapters.append(chapter["title"])
+                continue
+            completed += 1
+            update_task(
+                task_id,
+                completed_chapters=completed,
+                progress_percent=int(completed / len(pending) * 100),
             )
 
-        comic_dir.parent.mkdir(parents=True, exist_ok=True)
-        archive_path = comic_dir.parent / f".{folder}.{task_id}.part.zip"
-        update_task(task_id, progress_percent=95, log="正在下载并校验漫画章节包")
-        client.download_artifact(api_job, archive_path)
-        imported, cover = _import_comic_archive(
-            archive_path,
-            source,
-            comic_dir,
-            output_format,
-            {chapter["id"] for chapter in pending},
-            task_id,
-        )
-        _persist_comic_metadata(task_id, folder, source, cover=cover)
         if is_task_cancel_requested(task_id):
             update_task(task_id, log="任务已取消")
             return False
+        if failed_chapters:
+            summary = ", ".join(failed_chapters[:10]) + ("…" if len(failed_chapters) > 10 else "")
+            if not finalize_task_status(
+                task_id, "error",
+                f"任务结束：{len(pending) - len(failed_chapters)}/{len(pending)} 章成功，失败章节: {summary}",
+            ):
+                update_task(task_id, log="任务已取消，终态保持 cancelled")
+            return False
         if not finalize_task_status(task_id, "completed", "番茄漫画已入库，可直接开始阅读"):
+            update_task(task_id, log="任务已取消，终态保持 cancelled")
             return False
         update_task(
             task_id,
-            completed_chapters=imported,
+            completed_chapters=completed,
             total_chapters=len(pending),
             progress_percent=100,
         )
@@ -393,11 +333,6 @@ def execute_fanqie_comic_task(task_id: str) -> bool:
         finalize_task_status(task_id, "error", f"番茄漫画任务失败：{exc}")
         return False
     finally:
-        if archive_path:
-            try:
-                archive_path.unlink(missing_ok=True)
-            except OSError:
-                pass
         if comic_lock is not None:
             from mangadock.services.download import release_comic_write_lock
             release_comic_write_lock(comic_lock)

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""卡拉漫画 (kalamanhua.com) provider：源解析 + 单章下载。
+"""卡拉漫画 (kalamhw.com，旧 kalamanhua.com 跳转至此) provider：源解析 + 单章下载。
 
 站点结构（2026-09-30 实测，苹果 CMS + Cloudflare 图床 image.kalaimg.top）：
 
@@ -27,6 +27,7 @@ import re
 import shutil
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
+import requests
 from bs4 import BeautifulSoup
 
 from mangadock.services.providers.common import extract_description_from_html
@@ -35,18 +36,21 @@ from mangadock.settings import COMIC_ROOT
 from mangadock.utils.http import safe_http_get
 from mangadock.utils.media import default_headers, ensure_directory, sanitize_filename
 
-KALAMANHUA_SITE_BASE = 'https://www.kalamanhua.com'
-KALAMANHUA_SITE_REFERER = 'https://www.kalamanhua.com/'
+KALAMANHUA_SITE_BASE = 'https://www.kalamhw.com'
+KALAMANHUA_SITE_REFERER = 'https://www.kalamhw.com/'
 KALAIMG_BASE = 'https://image.kalaimg.top'
 KALAIMG_PLAY_BASE = f'{KALAIMG_BASE}/play/min'
 
 _COMIC_ID_RE = re.compile(
-    r'^https?://(?:www\.)?kalamanhua\.com/comic/(\d+)\.html(?:[?#].*)?$',
+    r'^https?://(?:www\.)?kala(?:manhua|mhw)\.com/comic/(\d+)\.html(?:[?#].*)?$',
     re.I,
 )
 _CHAPTER_HREF_RE = re.compile(r'/chapter/(\d+)-(\d+)-(\d+)\.html', re.I)
 _PLAYER_AAAA_RE = re.compile(r'var\s+player_aaaa\s*=\s*(\{.*?\})\s*;', re.S)
-_OMO_TOKEN_RE = re.compile(r"(?:const|var|let)\s+token\s*=\s*'([^']+)'")
+# 门页 token 两种写法：旧版 var token = '...'；新版 var b=...,k="..."（2026-12-24 实测）
+_OMO_TOKEN_RE = re.compile(
+    r"(?:const|var|let)\s+token\s*=\s*'([^']+)'|[,;]\s*k=\"([0-9a-fA-F]{8,})\""
+)
 _HEX_KEY_RE = re.compile(r'^[0-9a-f]{32,}$', re.I)
 
 
@@ -68,7 +72,9 @@ def canonical_comic_url(url):
 
 def _extract_omo_token(html_content):
     match = _OMO_TOKEN_RE.search(html_content or '')
-    return match.group(1) if match else None
+    if not match:
+        return None
+    return match.group(1) or match.group(2)
 
 
 def _is_omo_gate(html_content):
@@ -109,7 +115,10 @@ def _fetch_html(url, referer=None):
     所以不能按状态码直接 raise，要先认门再带 cookie 重试。
     """
     headers = default_headers(referer=referer)
-    response = safe_http_get(url, headers=headers, timeout=30)
+    # 门 token 绑定出口 IP：三次请求必须复用同一 session/连接，
+    # 新连接经轮换出口代理换 IP 后 cookie 重试仍被门拦（2026-12-24 实测）。
+    session = requests.Session()
+    response = safe_http_get(url, headers=headers, timeout=30, session_obj=session)
     response.encoding = response.encoding or 'utf-8'
     html_content = response.text
     token = _extract_omo_token(html_content)
@@ -119,7 +128,8 @@ def _fetch_html(url, referer=None):
 
     gated_headers = dict(headers)
     gated_headers['Cookie'] = f'omo_token={token}'
-    response = safe_http_get(url, headers=gated_headers, timeout=30)
+    response = safe_http_get(url, headers=gated_headers, timeout=30,
+                             session_obj=session)
     response.encoding = response.encoding or 'utf-8'
     html_content = response.text
     if _has_page_content(html_content):
@@ -130,6 +140,7 @@ def _fetch_html(url, referer=None):
         f'{url}{joiner}cf_verify={token}',
         headers=gated_headers,
         timeout=30,
+        session_obj=session,
     )
     response.encoding = response.encoding or 'utf-8'
     html_content = response.text

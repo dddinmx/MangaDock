@@ -14,7 +14,7 @@ REPORT_SECRET = os.environ.get("MANGADOCK_REPORT_SECRET", "").strip()
 REPORT_INTERVAL = int(os.environ.get("MANGADOCK_REPORT_INTERVAL", "1800"))
 ENABLE_REPORT = bool(REPORT_URL and REPORT_SECRET)
 APP_VERSION = "5.0"
-RELEASE_VERSION = "2.11.32"
+RELEASE_VERSION = "2.11.33"
 
 CONFIG = {
     'max_workers': 2,
@@ -28,44 +28,13 @@ PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
 BASE_DIR = os.path.dirname(PACKAGE_DIR)
 COMIC_ROOT = os.path.join(BASE_DIR, "comic")
 COVER_ROOT = os.path.join(BASE_DIR, "static", "cover")
-FANQIE_API_BASE_URL = os.environ.get(
-    "MANGADOCK_FANQIE_API_URL", "https://fanqie.dddinmx.cn"
-).strip().rstrip("/")
-FANQIE_API_TOKEN = os.environ.get("MANGADOCK_FANQIE_API_TOKEN", "").strip()
-FANQIE_API_TOKEN_FILE = os.environ.get(
-    "MANGADOCK_FANQIE_API_TOKEN_FILE",
-    os.path.join(BASE_DIR, "instance", "fanqie_api_token"),
+# 番茄漫画直连上游（2026-12-24 起不再走中转 fanqie.dddinmx.cn，该域名已
+# NXDOMAIN）：设备身份真注册后持久化到此文件复用，失效自动轮换重注册。
+# 旧中转配置 MANGADOCK_FANQIE_API_URL / _TOKEN 等已废弃，不再读取。
+FANQIE_DEVICE_FILE = os.environ.get(
+    "MANGADOCK_FANQIE_DEVICE_FILE",
+    os.path.join(BASE_DIR, "instance", "fanqie_device.json"),
 ).strip()
-FANQIE_API_REGISTRATION_KEY_FILE = os.environ.get(
-    "MANGADOCK_FANQIE_REGISTRATION_KEY_FILE",
-    os.path.join(BASE_DIR, "instance", "fanqie_registration_key"),
-).strip()
-FANQIE_API_AUTO_REGISTER = os.environ.get(
-    "MANGADOCK_FANQIE_API_AUTO_REGISTER", "true"
-).strip().lower() in {"1", "true", "yes", "on"}
-FANQIE_API_INSTALLATION_ID = os.environ.get(
-    "MANGADOCK_FANQIE_INSTALLATION_ID", ""
-).strip()
-FANQIE_API_INSTALLATION_ID_FILE = os.environ.get(
-    "MANGADOCK_FANQIE_INSTALLATION_ID_FILE",
-    os.path.join(BASE_DIR, "instance", "fanqie_installation_id"),
-).strip()
-FANQIE_API_ALLOW_ANONYMOUS = os.environ.get(
-    "MANGADOCK_FANQIE_API_ALLOW_ANONYMOUS", "false"
-).strip().lower() in {"1", "true", "yes", "on"}
-FANQIE_API_POLL_INTERVAL = max(
-    1.0, float(os.environ.get("MANGADOCK_FANQIE_API_POLL_INTERVAL", "2"))
-)
-# 2026-09-20 code review P2：远端作业轮询的总超时上限。
-# 此前只靠「远端状态变化」或「用户手动取消」退出轮询，若远端作业卡在 running
-# （worker 失联 / 作业记录丢失），下载 worker 线程会被永久占住，队列其余任务饿死。
-FANQIE_API_MAX_POLL_SECONDS = max(
-    300, int(os.environ.get("MANGADOCK_FANQIE_API_MAX_POLL_SECONDS", "7200"))
-)
-FANQIE_API_MAX_ARTIFACT_BYTES = max(
-    64 * 1024 * 1024,
-    int(os.environ.get("MANGADOCK_FANQIE_API_MAX_ARTIFACT_MB", "2048")) * 1024 * 1024,
-)
 COMIC_MAPPING_FILE = os.path.join(BASE_DIR, "comic.json")
 TEMPLATE_FOLDER = os.path.join(BASE_DIR, "templates")
 STATIC_FOLDER = os.path.join(BASE_DIR, "static")
@@ -113,6 +82,8 @@ SAFE_HTTP_ALLOWED_HOST_SUFFIXES = (
     '6wm.top',
     'baozimh.com',
     'baozimhcn.com',
+    # 包子漫画国内新域名（cn.baozimhcn.com 按地区跳转 cn.bzmgcn.com，2026-12-24 实测）
+    'bzmgcn.com',
     'baozimh.org',
     'apikk.top',
     'bzcdn.net',
@@ -134,8 +105,9 @@ SAFE_HTTP_ALLOWED_HOST_SUFFIXES = (
     # 瓜子漫画：主站 guazimanhua.com、图床 img.guazicdn.com（无防盗链）
     'guazimanhua.com',
     'guazicdn.com',
-    # 卡拉漫画：主站 kalamanhua.com、图床/阅读器 image.kalaimg.top
+    # 卡拉漫画：主站 kalamhw.com（旧 kalamanhua.com 跳转至此，2026-12-24 实测）、图床 image.kalaimg.top
     'kalamanhua.com',
+    'kalamhw.com',
     'kalaimg.top',
 )
 SAFE_HTTP_ALLOWED_PROXY_NETWORKS = (

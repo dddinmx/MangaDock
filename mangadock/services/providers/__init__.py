@@ -40,6 +40,7 @@ register(
     matches='mangadock.services.fanqie_comics:is_fanqie_comic_target',
     module='mangadock.services.fanqie_comics',
     load_source='load_fanqie_comic_source',
+    download_chapter='download_fanqie_chapter',
 )
 register(
     'mxs',
@@ -68,8 +69,8 @@ register(
 )
 register(
     'baozimhcn',
-    hosts=('baozimhcn.com', 'baozimh.com'),
-    pattern=r'^https://(?:cn\.baozimhcn\.com|(?:www\.)?baozimh\.com)/comic/[^/?#]+/?$',
+    hosts=('baozimhcn.com', 'baozimh.com', 'bzmgcn.com'),
+    pattern=r'^https://(?:cn\.(?:baozimhcn|bzmgcn)\.com|(?:www\.)?baozimh\.com)/comic/[^/?#]+/?$',
     module='mangadock.services.providers.baozimhcn',
     load_source='load_baozimhcn_source',
     download_chapter='download_baozimhcn_chapter',
@@ -93,8 +94,8 @@ register(
 )
 register(
     'kalamanhua',
-    hosts=('kalamanhua.com',),
-    pattern=r'^https?://(?:www\.)?kalamanhua\.com/comic/\d+\.html/?$',
+    hosts=('kalamanhua.com', 'kalamhw.com'),
+    pattern=r'^https?://(?:www\.)?kala(?:manhua|mhw)\.com/comic/\d+\.html/?$',
     module='mangadock.services.providers.kalamanhua',
     load_source='load_kalamanhua_source',
     download_chapter='download_kalamanhua_chapter',

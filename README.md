@@ -14,22 +14,22 @@ MangaDock 是一个自托管的漫画下载、管理和阅读工具。
 
 ## 支持的内容来源
 
-- 包子漫画（`baozimh.org` / `baozimh.com` / `cn.baozimhcn.com`）
+- 包子漫画（`baozimh.org` / `baozimh.com` / `cn.baozimhcn.com` / `cn.bzmgcn.com`）
 - 漫画柜（`manhuagui.com`）
 - 嬉皮漫畫（`hipmh.com`）
 - 漫小肆漫画源
 - 瓜子漫画 (`guazimanhua.com`)
-- 卡拉漫画 (`kalamanhua.com`)
+- 卡拉漫画 (`kalamhw.com`，旧 `kalamanhua.com` 跳转至此)
 - 番茄漫画
 - 本地漫画导入
 
-> 番茄漫画目前支持静态图片漫画，不支持漫剧或短视频作品。
+> 番茄漫画目前支持静态图片漫画，不支持漫剧或短视频作品。粘贴 `fanqienovel.com/page/<作品ID>` 链接或作品 ID 即可下载；MangaDock 直连番茄上游（自动注册设备身份并持久化在 `instance/fanqie_device.json`，可用 `MANGADOCK_FANQIE_DEVICE_FILE` 改路径），无需任何中转服务或 Token 配置。
 >
 > 部分图床在中国大陆无法直连（漫画柜的 `*.hamreus.com` 需要通过容器出网代理访问，见 [网络与代理](#网络与代理)。  
 
 ## Docker 部署
 
-Docker Hub 镜像：[`dddinmx/mangadock:2.11.32`](https://hub.docker.com/r/dddinmx/mangadock/tags)。`2.11.32` 和 `latest` 同时提供 `linux/amd64` 与 `linux/arm64`。
+Docker Hub 镜像：[`dddinmx/mangadock:2.11.33`](https://hub.docker.com/r/dddinmx/mangadock/tags)。`2.11.33` 和 `latest` 同时提供 `linux/amd64` 与 `linux/arm64`。
 
 ### 1. 准备目录
 

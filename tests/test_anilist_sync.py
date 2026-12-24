@@ -23,7 +23,7 @@ class AniListSyncTests(unittest.TestCase):
         (root / 'comic.json').write_text('{}')
         cls.environment = patch.dict(os.environ, {
             'MANGADOCK_ADMIN_PASSWORD': 'isolated-test-password',
-            'MANGADOCK_FANQIE_API_AUTO_REGISTER': 'false',
+            'MANGADOCK_FANQIE_DEVICE_FILE': str(root / 'instance' / 'fanqie_device.json'),
             'MANGADOCK_REPORT_URL': '',
         })
         cls.environment.start()

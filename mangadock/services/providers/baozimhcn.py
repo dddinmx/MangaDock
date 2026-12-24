@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""包子漫画 baozimh.com / cn.baozimhcn.com 作品与章节解析。"""
+"""包子漫画 baozimh.com / cn.baozimhcn.com / cn.bzmgcn.com 作品与章节解析。"""
 import hashlib
 import re
 import time
@@ -40,12 +40,13 @@ def _solve_challenge(challenge_id, bits):
 
 
 def _fetch_page(url, session):
+    """返回 (html, 最终落地 URL)：入口域名会按地区跳转，章节 URL 须用落地域名。"""
     headers = default_headers()
     with safe_http_get(url, headers=headers, timeout=30, session_obj=session) as response:
         page_url = response.url
         if response.status_code != 403:
             response.raise_for_status()
-            return response.text
+            return response.text, page_url
         try:
             challenge_path = response.json().get('challenge_url', '')
         except ValueError:
@@ -53,7 +54,7 @@ def _fetch_page(url, session):
         if not challenge_path.startswith('/__gatekeeper_challenge/start?'):
             response.raise_for_status()
     if challenge_path:
-        # The legacy cn.baozimhcn.com address redirects to www.baozimh.com.
+        # cn.baozimhcn.com 按地区跳转 www.baozimh.com 或 cn.bzmgcn.com。
         # Challenge cookies and the verify endpoint belong to the final host.
         challenge_url = urljoin(page_url, challenge_path)
         validate_safe_upstream_url(challenge_url)
@@ -77,12 +78,12 @@ def _fetch_page(url, session):
                 raise ValueError('包子漫画浏览器验证失败')
     with safe_http_get(page_url, headers=headers, timeout=30, session_obj=session) as response:
         response.raise_for_status()
-        return response.text
+        return response.text, response.url
 
 
 def load_baozimhcn_source(url):
     session = requests.Session()
-    html_content = _fetch_page(url, session)
+    html_content, page_url = _fetch_page(url, session)
     soup = BeautifulSoup(html_content, 'html.parser')
     title_tag = soup.find('h1', class_='comics-detail__title') or soup.find('title')
     title = sanitize_filename(title_tag.get_text(strip=True) if title_tag else '未知漫画')
@@ -110,7 +111,7 @@ def load_baozimhcn_source(url):
     if not chapter_slots:
         raise ValueError('未获取到有效章节数')
 
-    base_url = f'{urlparse(url).scheme}://{urlparse(url).netloc}/comic/chapter/{comic_id}/0_{{}}.html'
+    base_url = f'{urlparse(page_url).scheme}://{urlparse(page_url).netloc}/comic/chapter/{comic_id}/0_{{}}.html'
     chapters = [
         {'order': index, 'title': chapter_slots[slot], 'filename_base': f'{index:02d}',
          'chapter_url': base_url.format(slot)}
@@ -130,7 +131,7 @@ def load_baozimhcn_source(url):
 def download_baozimhcn_chapter(source, chapter, folder, comic_format, task_id):
     session = source.get('_session') or requests.Session()
     try:
-        html = _fetch_page(chapter['chapter_url'], session)
+        html, _final_url = _fetch_page(chapter['chapter_url'], session)
     except Exception as exc:
         return False, f"章节 {chapter['order']} 页面访问失败：{exc}"
     from mangadock.services.download import crawl_chapter

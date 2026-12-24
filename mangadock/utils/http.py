@@ -95,8 +95,9 @@ def should_verify_upstream_tls(requested_verify=True):
 
 def is_allowed_upstream_host(hostname):
     normalized_host = (hostname or '').strip().lower().rstrip('.')
-    # 漫小肆图床按编号轮换；完整匹配域名，避免放行仿冒前缀或外部域名后缀。
-    return re.fullmatch(r'(?:[a-z0-9-]+\.)*jjmhw[0-9]+\.top', normalized_host) is not None or any(
+    # 漫小肆图床按编号轮换，TLD 也会换（jjmhw13.top -> jjmhw13.one，2026-12-24 实测）；
+    # 完整匹配域名，避免放行仿冒前缀或外部域名后缀。
+    return re.fullmatch(r'(?:[a-z0-9-]+\.)*jjmhw[0-9]+\.(?:top|one)', normalized_host) is not None or any(
         normalized_host == suffix or normalized_host.endswith(f'.{suffix}')
         for suffix in SAFE_HTTP_ALLOWED_HOST_SUFFIXES
     )
@@ -319,6 +320,20 @@ def _read_bounded_content(response, max_bytes):
     response._content_consumed = True
 
 
+def _ensure_safe_adapter(requester):
+    """给 session 挂安全 adapter（只挂一次）。
+
+    每次调用都重挂会销毁连接池、强制新建连接：包子漫画 gatekeeper 的
+    ticket 绑定出口 IP，经轮换出口代理时新连接换 IP 导致 verify 返回
+    binding_mismatch（2026-12-24 实测：复用连接通过、新连接必失败）。
+    """
+    if getattr(requester, '_mangadock_safe_adapter_mounted', False):
+        return
+    requester.mount('http://', _SafeHTTPAdapter())
+    requester.mount('https://', _SafeHTTPAdapter())
+    requester._mangadock_safe_adapter_mounted = True
+
+
 def safe_http_get(url, headers=None, timeout=None, stream=False, verify=True, max_bytes=MAX_HTML_RESPONSE_BYTES, session_obj=None, retries=None):
     current_url = validate_safe_upstream_url(url)
     timeout = timeout or CONFIG['request_timeout']
@@ -334,8 +349,7 @@ def safe_http_get(url, headers=None, timeout=None, stream=False, verify=True, ma
     requester = session_obj
     if requester is None or not isinstance(requester, requests.Session):
         requester = requests.Session()
-    requester.mount('http://', _SafeHTTPAdapter())
-    requester.mount('https://', _SafeHTTPAdapter())
+    _ensure_safe_adapter(requester)
 
     for _ in range(SAFE_HTTP_MAX_REDIRECTS):
         # 传输层始终流式发送：非流式调用随后由 _read_bounded_content 在读取
@@ -366,8 +380,7 @@ def safe_http_post(url, json_body=None, headers=None, timeout=None, verify=True,
     requester = session_obj
     if requester is None or not isinstance(requester, requests.Session):
         requester = requests.Session()
-    requester.mount('http://', _SafeHTTPAdapter())
-    requester.mount('https://', _SafeHTTPAdapter())
+    _ensure_safe_adapter(requester)
 
     response = requester.post(
         current_url,

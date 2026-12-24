@@ -43,11 +43,12 @@ def normalize_task_url(url):
             return f'https://www.guazimanhua.com/comic.php?id={comic_id}'
     if (
         parsed_url.scheme.lower() in {'http', 'https'}
-        and host in {'kalamanhua.com', 'www.kalamanhua.com'}
+        and host in {'kalamanhua.com', 'www.kalamanhua.com',
+                     'kalamhw.com', 'www.kalamhw.com'}
     ):
         comic_match = re.match(r'^/comic/(\d+)\.html/?$', parsed_url.path or '')
         if comic_match:
-            return f'https://www.kalamanhua.com/comic/{comic_match.group(1)}.html'
+            return f'https://www.kalamhw.com/comic/{comic_match.group(1)}.html'
     return url
 
 
@@ -75,7 +76,8 @@ def normalize_comic_url_identity(url):
         path = re.sub(r'^/[a-z]{2}(?=/works/)', '', path, flags=re.IGNORECASE)
     elif host in {'baozimh.org', 'www.baozimh.org'}:
         host = 'baozimh.org'
-    elif host in {'baozimh.com', 'www.baozimh.com', 'cn.baozimhcn.com'}:
+    elif host in {'baozimh.com', 'www.baozimh.com', 'cn.baozimhcn.com',
+                  'bzmgcn.com', 'cn.bzmgcn.com'}:
         host = 'baozimh.com'
     elif host in {'mxs12.cc', 'www.mxs12.cc', 'wzd1.cc', 'www.wzd1.cc'}:
         host = 'mxs12.cc'

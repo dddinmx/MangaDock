@@ -189,6 +189,9 @@ def load_hipmh_chapter_list(mid):
 
 
 def load_hipmh_source(url):
+    # hipmh.com / www.hipmh.com 已改门户页（作品路径也返回门户），漫画只在
+    # m.hipmh.com；注册表仍接受 www 入口，这里归一到 m 站再取（2026-12-24 实测）。
+    url = re.sub(r'^(https?://)(?:www\.)?hipmh\.com(?=/)', r'\1m.hipmh.com', url or '')
     response = safe_http_get(url, headers=default_headers(referer=HIPMH_SITE_REFERER), timeout=30)
     response.raise_for_status()
     response.encoding = 'utf-8'
